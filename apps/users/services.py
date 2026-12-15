@@ -225,6 +225,7 @@ def crear_usuario_inquilino(inquilino, request):
 
     # Vincular inquilino
     inquilino.user = user
+    inquilino._audit_actor = request.user
     inquilino.save()
 
     # Crear código de seguridad

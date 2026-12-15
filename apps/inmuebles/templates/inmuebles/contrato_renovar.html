@@ -37,6 +37,8 @@
             {% include "core/_field.html" with field=form.comision %}
           </div>
 
+          {% include "core/_field.html" with field=form.garantia_accion %}
+          <p>La liquidación registra que el saldo ya fue devuelto; no realiza pagos. Registre antes las deducciones correspondientes.</p>
           <div class="form__actions">
             <button type="submit" class="btn-primary">{% trans "Renovar contrato" %}</button>
             <a href="{% url 'inmuebles:contrato_detail' pk=contrato.pk %}" class="btn-ghost">{% trans "Cancelar" %}</a>

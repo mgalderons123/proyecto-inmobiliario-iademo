@@ -1,0 +1,4 @@
+<input type="hidden" name="perfil_esperado" value="{{ identidad.perfil_esperado|default_if_none:'' }}">
+<input type="hidden" name="usuario_esperado" value="{{ identidad.usuario_esperado|default_if_none:'' }}">
+<input type="hidden" name="generacion_esperada" value="{{ identidad.generacion_esperada|default_if_none:'' }}">
+{% if incidencia %}<input type="hidden" name="acceso_esperado" value="{{ identidad.acceso_esperado|default_if_none:'' }}">{% endif %}

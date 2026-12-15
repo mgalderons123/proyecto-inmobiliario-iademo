@@ -1,0 +1,16 @@
+{% extends "core/base.html" %}
+{% block title %}Detalle de incidencia{% endblock %}
+{% block content %}
+<div class="container-md">
+<h1>Incidencia — {{ incidencia.contrato.inmueble.titulo }}</h1>
+<p>{{ incidencia.descripcion|linebreaksbr }}</p><p>Fecha: {{ incidencia.fecha_incidencia }} · Estado: {{ incidencia.get_estado_display }}</p>
+<p>Responsable propuesto: {{ incidencia.responsable_propuesto|default:'Sin definir' }}. Es una propuesta administrativa y no una decisión legal automática.</p>
+{% if not portal %}
+<p>{% if incidencia.acceso_activo %}El historial se comparte con {{ incidencia.destinatario_perfil }} ({{ incidencia.destinatario_usuario }}).{% else %}El historial está disponible para la administración y no está compartido con el inquilino.{% endif %}</p>
+<h2>Cambiar estado</h2><form method="post">{% csrf_token %}{% if not portal %}{% include "inmuebles/incidencia_destinatario.html" %}{% endif %}<input type="hidden" name="accion" value="estado">{{ estado.as_p }}<button type="submit">Guardar estado</button></form>
+<h2>Proponer responsable</h2><form method="post">{% csrf_token %}{% if not portal %}{% include "inmuebles/incidencia_destinatario.html" %}{% endif %}<input type="hidden" name="accion" value="responsable">{{ responsable.as_p }}<button type="submit">Guardar propuesta</button></form>
+{% endif %}
+<h2>Comentar o añadir evidencia</h2><form method="post" enctype="multipart/form-data">{% csrf_token %}{% if not portal %}{% include "inmuebles/incidencia_destinatario.html" %}{% endif %}<input type="hidden" name="accion" value="comentario">{{ comentario.as_p }}<button type="submit">Registrar</button></form>
+<h2>Historial</h2>
+{% for evento in eventos %}<section><h3>{{ evento.get_tipo_display }} — {{ evento.creado }}</h3><p>{{ evento.actor }}: {{ evento.detalle|linebreaksbr }}</p>{% for evidencia in evento.evidencias.all %}{% if portal %}<a href="{% url 'inmuebles:portal_incidencia_evidencia' pk=evidencia.pk %}">{% else %}<a href="{% url 'inmuebles:incidencia_evidencia' pk=evidencia.pk %}">{% endif %}Descargar {{ evidencia.nombre }}</a>{% endfor %}</section>{% endfor %}
+</div>{% endblock %}

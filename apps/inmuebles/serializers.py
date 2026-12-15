@@ -198,6 +198,8 @@ class InmuebleDisponibleSerializer(serializers.ModelSerializer):
 
 class ContratoSerializer(serializers.ModelSerializer):
     inmueble_titulo = serializers.CharField(source="inmueble.titulo", read_only=True)
+    avisos_legales = serializers.SerializerMethodField()
+    datos_faltantes = serializers.SerializerMethodField()
     inquilino_registrado_nombre = serializers.CharField(source="inquilino_registrado.nombre", read_only=True)
 
     class Meta:
@@ -208,12 +210,21 @@ class ContratoSerializer(serializers.ModelSerializer):
             "inquilino_nombre", "inquilino_email", "inquilino_telefono",
             "frecuencia_pago", "duracion_anos",
             "fecha_inicio", "fecha_fin", "monto", "moneda", "comision", "garantia",
-            "fecha_finalizacion", "created_at", "updated_at",
+            "destino", "canales_comunicacion", "estado_documental", "avisos_legales", "datos_faltantes",
+            "fecha_finalizacion", "fecha_entrega", "created_at", "updated_at",
         ]
-        read_only_fields = ["created_at", "updated_at", "estado", "fecha_finalizacion"]
+        read_only_fields = ["created_at", "updated_at", "estado", "fecha_finalizacion", "fecha_entrega"]
         extra_kwargs = {
             "inquilino": {"read_only": True},
         }
+
+    def get_avisos_legales(self, obj):
+        from .legal_rules import avisos_serializados
+        return avisos_serializados(obj)
+
+    def get_datos_faltantes(self, obj):
+        from .legal_rules import datos_faltantes
+        return datos_faltantes(obj)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -244,6 +255,7 @@ class ContratoSerializer(serializers.ModelSerializer):
                 moneda=validated_data.get("moneda"),
                 comision=validated_data.get("comision"),
                 garantia=validated_data.get("garantia"),
+                destino=validated_data.get("destino", ""), canales_comunicacion=validated_data.get("canales_comunicacion", ""), estado_documental=validated_data.get("estado_documental", ""),
             )
         except TenantLimitReached as e:
             from rest_framework.exceptions import APIException
@@ -258,6 +270,7 @@ class ContratoSerializer(serializers.ModelSerializer):
         try:
             return actualizar_contrato(
                 instance,
+                actor=self.context["request"].user,
                 tipo=validated_data.get("tipo"),
                 inquilino=validated_data.get("inquilino"),
                 inquilino_registrado=validated_data.get("inquilino_registrado"),
@@ -272,6 +285,7 @@ class ContratoSerializer(serializers.ModelSerializer):
                 moneda=validated_data.get("moneda"),
                 comision=validated_data.get("comision"),
                 garantia=validated_data.get("garantia"),
+                destino=validated_data.get("destino"), canales_comunicacion=validated_data.get("canales_comunicacion"), estado_documental=validated_data.get("estado_documental"),
             )
         except ContratoError as e:
             raise serializers.ValidationError({e.field: e.message})
@@ -280,14 +294,15 @@ class ContratoSerializer(serializers.ModelSerializer):
 class DocumentoContratoSerializer(serializers.ModelSerializer):
     class Meta:
         model = DocumentoContrato
-        fields = ["id", "contrato", "nombre", "content_type", "size", "fecha_subida"]
-        read_only_fields = ["content_type", "size", "fecha_subida"]
+        fields = ["id", "contrato", "nombre", "content_type", "size", "fecha_subida", "version_anterior", "numero_version", "subido_por"]
+        read_only_fields = ["content_type", "size", "fecha_subida", "numero_version", "subido_por"]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         account = _request_account(self)
         if account:
             self.fields["contrato"].queryset = Contrato.objects.filter(inmueble__cuenta=account)
+            self.fields["version_anterior"].queryset = DocumentoContrato.objects.filter(contrato__inmueble__cuenta=account)
 
 
 class CuotaSerializer(serializers.ModelSerializer):
@@ -378,6 +393,7 @@ class AplicarMultaSerializer(serializers.Serializer):
 
 
 class RenovarContratoSerializer(serializers.Serializer):
+    garantia_accion = serializers.ChoiceField(choices=["trasladar", "liquidar"], required=False)
     fecha_inicio = serializers.DateField()
     fecha_fin = serializers.DateField(required=False, allow_null=True)
     monto = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))

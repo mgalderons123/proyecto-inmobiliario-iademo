@@ -501,3 +501,63 @@ class TestRescisionContrato:
         # Inmueble vuelve a disponible (no hay otros contratos activos)
         inmueble.refresh_from_db()
         assert inmueble.estado == Inmueble.Estado.DISPONIBLE
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.urls import reverse
+
+from apps.inmuebles.models import Contrato, IncidenciaArriendo, Inmueble, Inquilino, VersionActa
+from apps.inmuebles.services_garantias import saldo_garantia
+
+
+@pytest.mark.django_db
+def test_flujo_completo_y_aislamiento(client, user):
+    inmueble = Inmueble.objects.create(titulo='Casa', direccion='Calle', creado_por=user, latitud=0, longitud=0)
+    tenant = get_user_model().objects.create_user(username='flujo-inquilino')
+    otro = get_user_model().objects.create_user(username='flujo-otro')
+    perfil = Inquilino.objects.create(cuenta=inmueble.cuenta, user=tenant, nombre='Inquilino', creado_por=user)
+    Inquilino.objects.create(cuenta=inmueble.cuenta, user=otro, nombre='Otro', creado_por=user)
+    contrato = Contrato.objects.create(inmueble=inmueble, inquilino_registrado=perfil, tipo='alquiler', fecha_inicio=date(2026, 1, 1), monto=100, garantia=200, creado_por=user)
+    garantia = reverse('inmuebles:garantia_gestion', kwargs={'pk': contrato.pk})
+    actas = reverse('inmuebles:actas', kwargs={'pk': contrato.pk})
+    portal_actas = reverse('inmuebles:portal_actas', kwargs={'pk': contrato.pk})
+    portal_incidencias = reverse('inmuebles:portal_incidencias', kwargs={'pk': contrato.pk})
+    portal_cierre = reverse('inmuebles:portal_cierre', kwargs={'pk': contrato.pk})
+    identidad = {'perfil_esperado': str(perfil.pk), 'usuario_esperado': str(tenant.pk), 'generacion_esperada': '0'}
+
+    # El importe histórico sigue intacto y no se convierte en un movimiento implícito.
+    assert saldo_garantia(contrato) == 0
+    client.force_login(user)
+    assert client.get(reverse('inmuebles:contrato_detail', kwargs={'pk': contrato.pk})).status_code == 200
+    assert client.post(garantia, {'accion': 'movimiento', 'tipo': 'recepcion', 'monto': '200', 'referencia': 'recibo'}).status_code == 302
+    assert client.post(actas, {'accion': 'version', 'tipo': 'entrega', 'version_esperada': 0, 'perfil_esperado': perfil.pk, 'usuario_esperado': tenant.pk, 'generacion_esperada': contrato.generacion_identidad, 'fecha': '2026-01-01', 'estado_inmueble': 'Bueno', 'bienes': ''}).status_code == 302
+    version = VersionActa.objects.get(acta__contrato=contrato, acta__tipo='entrega')
+
+    client.force_login(tenant)
+    assert client.get(reverse('inmuebles:portal_contratos')).status_code == 200
+    assert client.post(portal_actas, {'accion': 'participar', 'tipo': 'entrega', 'version': version.pk, 'confirma': 'on'}).status_code == 302
+    assert client.post(portal_incidencias, {'descripcion': 'Fuga de agua', 'fecha_incidencia': '2026-02-01'}).status_code == 302
+    incidencia = IncidenciaArriendo.objects.get(contrato=contrato)
+    detalle = reverse('inmuebles:portal_incidencia_detail', kwargs={'pk': incidencia.pk})
+    client.force_login(otro)
+    for url in (portal_actas, portal_incidencias, detalle, portal_cierre):
+        assert client.get(url).status_code == 404
+    assert client.post(garantia, {'accion': 'movimiento', 'tipo': 'devolucion', 'monto': '200', 'referencia': 'ajena'}).status_code in (403, 404)
+
+    client.force_login(user)
+    admin_incidencia = reverse('inmuebles:incidencia_detail', kwargs={'pk': incidencia.pk})
+    assert client.post(admin_incidencia, {'accion': 'estado', 'estado': 'en_proceso', 'acceso_esperado': '1', **identidad}).status_code == 302
+    assert client.post(garantia, {'accion': 'fecha_entrega', 'fecha_entrega': '2026-12-01'}).status_code == 302
+    assert client.post(actas + '?tipo=devolucion', {'accion': 'version', 'tipo': 'devolucion', 'version_esperada': 0, 'perfil_esperado': perfil.pk, 'usuario_esperado': tenant.pk, 'generacion_esperada': contrato.generacion_identidad, 'fecha': '2026-12-01', 'estado_inmueble': 'Entregado', 'bienes': ''}).status_code == 302
+    assert client.post(garantia, {'accion': 'movimiento', 'tipo': 'devolucion', 'monto': '200', 'referencia': 'devolucion'}).status_code == 302
+    contrato.refresh_from_db()
+    assert contrato.fecha_entrega == date(2026, 12, 1)
+    assert contrato.fecha_finalizacion is None
+    assert contrato.garantia == Decimal('200')
+    assert saldo_garantia(contrato) == 0
+    assert contrato.movimientos_garantia.count() == 2
+    client.force_login(tenant)
+    assert client.get(portal_cierre).status_code == 200
+    assert b'Fuga de agua' in client.get(detalle).content

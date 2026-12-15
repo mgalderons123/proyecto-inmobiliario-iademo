@@ -6,11 +6,14 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required, user_passes_test
-from django.db.models import Count, Q
-from django.http import FileResponse, Http404, HttpResponse
+from django.db import transaction
+from django.db.models.deletion import ProtectedError
+from django.db.models import Count, F, Prefetch, Q
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
 from django.core.exceptions import PermissionDenied
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
+from django.views.decorators.http import require_POST
 
 from apps.inmuebles.services import (
     ContratoError,
@@ -59,7 +62,8 @@ from .forms import (
     PropietarioForm,
     RenovarContratoForm,
 )
-from .models import Contrato, Cuota, DocumentoContrato, Inmueble, Inquilino, Pago, Propietario, Recibo
+from .models import Contrato, Cuota, DocumentoContrato, EventoDocumentoContrato, Inmueble, Inquilino, Pago, Propietario, Recibo
+from .permissions import can_access_contract, contract_access_filter
 
 User = get_user_model()
 
@@ -336,7 +340,11 @@ def inmueble_update(request, pk):
 def inmueble_delete(request, pk):
     inmueble = get_object_or_404(Inmueble, pk=pk, cuenta=request.cuenta)
     if request.method == "POST":
-        inmueble.delete()
+        try:
+            inmueble.delete()
+        except ProtectedError:
+            messages.error(request, "No se puede eliminar el inmueble porque tiene historial protegido.")
+            return redirect("inmuebles:detail", pk=inmueble.pk)
         return redirect("inmuebles:list")
     return render(request, "inmuebles/inmueble_confirm_delete.html", {"inmueble": inmueble})
 
@@ -374,6 +382,7 @@ def contrato_create(request, inmueble_pk):
                     moneda=form.cleaned_data["moneda"],
                     comision=form.cleaned_data.get("comision"),
                     garantia=form.cleaned_data.get("garantia"),
+                    destino=form.cleaned_data.get("destino", ""), canales_comunicacion=form.cleaned_data.get("canales_comunicacion", ""), estado_documental=form.cleaned_data.get("estado_documental", ""),
                 )
             except ContratoError as e:
                 if e.field in form.fields:
@@ -397,7 +406,13 @@ def contrato_create(request, inmueble_pk):
 @login_required
 def contrato_detail(request, pk):
     contrato = get_object_or_404(Contrato, pk=pk, inmueble__cuenta=request.cuenta)
-    return render(request, "inmuebles/contrato_detail.html", {"contrato": contrato})
+    from .legal_rules import evaluar_contrato, datos_faltantes
+    return render(request, "inmuebles/contrato_detail.html", {
+        "contrato": contrato,
+        "avisos": evaluar_contrato(contrato),
+        "datos_faltantes": datos_faltantes(contrato),
+        "versiones_disponibles": contrato.documentos.filter(version_siguiente__isnull=True),
+    })
 
 
 @login_required
@@ -434,6 +449,7 @@ def contrato_update(request, pk):
             try:
                 actualizar_contrato(
                     contrato,
+                    actor=request.user,
                     tipo=form.cleaned_data.get("tipo"),
                     inquilino=form.cleaned_data.get("inquilino"),
                     inquilino_registrado=form.cleaned_data.get("inquilino_registrado"),
@@ -448,6 +464,7 @@ def contrato_update(request, pk):
                     moneda=form.cleaned_data.get("moneda"),
                     comision=form.cleaned_data.get("comision"),
                     garantia=form.cleaned_data.get("garantia"),
+                    destino=form.cleaned_data.get("destino", ""), canales_comunicacion=form.cleaned_data.get("canales_comunicacion", ""), estado_documental=form.cleaned_data.get("estado_documental", ""),
                 )
             except ContratoError as e:
                 form.add_error(e.field, e.message)
@@ -460,7 +477,7 @@ def contrato_update(request, pk):
 
 @login_required
 def contrato_renovar(request, pk):
-    contrato = get_object_or_404(Contrato, pk=pk, inmueble__cuenta=request.cuenta)
+    contrato = get_object_or_404(Contrato.objects.filter(contract_access_filter(request.user, request.cuenta, action="admin")), pk=pk)
     if contrato.estado != Contrato.Estado.ACTIVO:
         return redirect("inmuebles:contrato_detail", pk=contrato.pk)
     default_fecha_inicio = (contrato.fecha_fin or (contrato.fecha_inicio + timedelta(days=365))) + timedelta(days=1)
@@ -475,6 +492,7 @@ def contrato_renovar(request, pk):
                     monto=form.cleaned_data["monto"],
                     moneda=form.cleaned_data["moneda"],
                     comision=form.cleaned_data.get("comision"),
+                    garantia_accion=form.cleaned_data.get("garantia_accion"), actor=request.user,
                 )
             except ContratoError as e:
                 form.add_error(e.field, e.message)
@@ -516,6 +534,50 @@ def contrato_rescindir(request, pk):
 @login_required
 def descargar_documento(request, pk):
     doc = get_object_or_404(DocumentoContrato, pk=pk, contrato__inmueble__cuenta=request.cuenta)
+    if not can_access_contract(request.user, request.cuenta, doc.contrato, action="admin"):
+        raise PermissionDenied
+    EventoDocumentoContrato.objects.create(documento=doc, actor=request.user, destinatario_id=doc.compartido_con_usuario_id, perfil_id=doc.compartido_con_perfil_id, accion=EventoDocumentoContrato.Accion.DESCARGAR)
+    response = HttpResponse(doc.archivo, content_type=doc.content_type)
+    response["Content-Disposition"] = f'attachment; filename="{doc.nombre}"'
+    return response
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def documento_compartir(request, pk):
+    from apps.users.models import Cuenta
+    Cuenta.objects.select_for_update().get(pk=request.cuenta.pk)
+    doc = get_object_or_404(DocumentoContrato.objects.select_related("contrato__inmueble", "contrato__inquilino_registrado"), pk=pk, contrato__inmueble__cuenta=request.cuenta)
+    if not can_access_contract(request.user, request.cuenta, doc.contrato, action="admin"):
+        raise PermissionDenied
+    value = request.POST.get("compartido")
+    if value not in ("0", "1"):
+        return HttpResponseBadRequest()
+    contrato = Contrato.objects.select_for_update().get(pk=doc.contrato_id)
+    perfil = contrato.inquilino_registrado
+    if value == "1":
+        if not perfil or perfil.cuenta_id != request.cuenta.pk or not perfil.user_id:
+            return HttpResponseBadRequest("El contrato necesita un inquilino vinculado.")
+        if request.POST.get("perfil_esperado") != str(perfil.pk) or request.POST.get("usuario_esperado") != str(perfil.user_id) or request.POST.get("generacion_esperada") != str(contrato.generacion_identidad):
+            return HttpResponse("El destinatario cambió. Revise el contrato antes de compartir.", status=409)
+        doc.compartido_con_perfil = perfil
+        doc.compartido_con_usuario_id = perfil.user_id
+    EventoDocumentoContrato.objects.create(documento=doc, actor=request.user, destinatario_id=doc.compartido_con_usuario_id, perfil_id=doc.compartido_con_perfil_id, accion=EventoDocumentoContrato.Accion.COMPARTIR if value == "1" else EventoDocumentoContrato.Accion.REVOCAR)
+    doc.compartido_inquilino = value == "1"
+    if value == "0":
+        doc.compartido_con_perfil = None
+        doc.compartido_con_usuario = None
+    doc.save(update_fields=["compartido_inquilino", "compartido_con_perfil", "compartido_con_usuario"])
+    return redirect("inmuebles:contrato_detail", pk=doc.contrato_id)
+
+
+@login_required
+def portal_descargar_documento(request, pk):
+    doc = get_object_or_404(DocumentoContrato.objects.select_related("contrato__inmueble"), pk=pk, compartido_inquilino=True, compartido_con_usuario=request.user, compartido_con_perfil=F("contrato__inquilino_registrado"), contrato__inmueble__cuenta=request.cuenta)
+    if not can_access_contract(request.user, request.cuenta, doc.contrato, action="tenant_action"):
+        raise PermissionDenied
+    EventoDocumentoContrato.objects.create(documento=doc, actor=request.user, destinatario_id=doc.compartido_con_usuario_id, perfil_id=doc.compartido_con_perfil_id, accion=EventoDocumentoContrato.Accion.DESCARGAR)
     response = HttpResponse(doc.archivo, content_type=doc.content_type)
     response["Content-Disposition"] = f'attachment; filename="{doc.nombre}"'
     return response
@@ -531,13 +593,7 @@ def descargar_comprobante(request, pk):
         cuota__contrato__inmueble__cuenta=request.cuenta,
     )
     contrato = pago.cuota.contrato
-    membership = getattr(request, "membership", None)
-    is_admin = request.user.is_superuser or (membership and membership.is_admin)
-    is_tenant = contrato.inquilino_id == request.user.id or (
-        contrato.inquilino_registrado
-        and contrato.inquilino_registrado.user_id == request.user.id
-    )
-    if not is_admin and not is_tenant:
+    if not can_access_contract(request.user, request.cuenta, contrato):
         raise PermissionDenied
     if not pago.archivo_comprobante:
         raise Http404
@@ -803,9 +859,7 @@ def portal(request):
     inquilino = _get_inquilino_for_user(request.user, request.cuenta)
     if not inquilino:
         return redirect("core:home")
-    contratos = Contrato.objects.filter(
-        Q(inquilino_registrado=inquilino) | Q(inquilino=request.user)
-    )
+    contratos = Contrato.objects.filter(contract_access_filter(request.user, request.cuenta))
     activos = contratos.filter(estado=Contrato.Estado.ACTIVO)
     cuotas_pendientes = Cuota.objects.filter(
         contrato__in=activos,
@@ -828,10 +882,13 @@ def portal_contratos(request):
     inquilino = _get_inquilino_for_user(request.user, request.cuenta)
     if not inquilino:
         return redirect("core:home")
-    contratos = Contrato.objects.filter(
-        Q(inquilino_registrado=inquilino) | Q(inquilino=request.user)
-    ).select_related("inmueble")
+    contratos = Contrato.objects.filter(contract_access_filter(request.user, request.cuenta)).select_related("inmueble").prefetch_related(
+        Prefetch("documentos", queryset=DocumentoContrato.objects.filter(compartido_inquilino=True, compartido_con_usuario=request.user, compartido_con_perfil=F("contrato__inquilino_registrado")).only("id", "contrato_id", "nombre", "numero_version"), to_attr="documentos_compartidos")
+    )
+    from .services_cierre import resumen_autorizado, resumen_desactualizado
     for c in contratos:
+        c.resumen_visible = resumen_autorizado(c, request.user) if c.tipo == Contrato.Tipo.ALQUILER else None
+        c.resumen_desactualizado = resumen_desactualizado(c, c.resumen_visible)
         c.es_inquilino_registrado = c.inquilino_registrado is not None
     return render(request, "inmuebles/portal_contratos.html", {
         "inquilino": inquilino,
@@ -845,8 +902,7 @@ def portal_cuotas(request, contrato_pk):
     if not inquilino:
         return redirect("core:home")
     contrato = get_object_or_404(
-        Contrato, pk=contrato_pk,
-        inquilino_registrado=inquilino,
+        Contrato.objects.filter(contract_access_filter(request.user, request.cuenta)), pk=contrato_pk,
     )
     cuotas = contrato.cuotas.all()
     for c in cuotas:
@@ -869,7 +925,7 @@ def portal_pago_detalle(request, pk):
         return redirect("core:home")
     pago = get_object_or_404(
         Pago, pk=pk,
-        cuota__contrato__inquilino_registrado=inquilino,
+        cuota__contrato__in=Contrato.objects.filter(contract_access_filter(request.user, request.cuenta)),
     )
     return render(request, "inmuebles/portal_pago_detalle.html", {
         "inquilino": inquilino,
@@ -884,7 +940,7 @@ def portal_pago_subir(request, cuota_pk):
         return redirect("core:home")
     cuota = get_object_or_404(
         Cuota, pk=cuota_pk,
-        contrato__inquilino_registrado=inquilino,
+        contrato__in=Contrato.objects.filter(contract_access_filter(request.user, request.cuenta, action="tenant_action")),
     )
     if request.method == "POST":
         form = PagoForm(request.POST, request.FILES)
@@ -917,9 +973,7 @@ def portal_proximos_pagos(request):
     if not inquilino:
         return redirect("core:home")
 
-    contratos = Contrato.objects.filter(
-        Q(inquilino_registrado=inquilino) | Q(inquilino=request.user)
-    )
+    contratos = Contrato.objects.filter(contract_access_filter(request.user, request.cuenta))
 
     # Cuotas pendientes (no pagadas)
     cuotas_pendientes = Cuota.objects.filter(
@@ -968,6 +1022,7 @@ def inquilino_unlink_user(request, pk):
     if request.method == "POST":
         linked_user = inquilino.user
         inquilino.user = None
+        inquilino._audit_actor = request.user
         inquilino.save()
         if linked_user:
             from apps.users.models import MembresiaCuenta
@@ -1184,3 +1239,52 @@ def cargar_datos_excel(request):
         else:
             resultado = cargar_datos_desde_excel(request.user, archivo, request.cuenta)
     return render(request, "inmuebles/carga_excel.html", {"resultado": resultado})
+
+
+@login_required
+def garantia_gestion(request, pk):
+    from django.core.exceptions import ValidationError
+    from .forms import MovimientoGarantiaForm, FechaEntregaForm
+    from .services_garantias import registrar_movimiento, saldo_garantia, registrar_fecha_entrega, aprobar_recepcion_historica
+    contrato = get_object_or_404(Contrato.objects.filter(contract_access_filter(request.user, request.cuenta, action='admin')), pk=pk, tipo=Contrato.Tipo.ALQUILER)
+    movimiento_form = MovimientoGarantiaForm()
+    revision_error = None
+    fecha_form = FechaEntregaForm(initial={'fecha_entrega': contrato.fecha_entrega})
+    if request.method == 'POST':
+        if request.POST.get('accion') == 'fecha_entrega':
+            fecha_form = FechaEntregaForm(request.POST)
+            if fecha_form.is_valid():
+                registrar_fecha_entrega(contrato=contrato, actor=request.user, fecha_entrega=fecha_form.cleaned_data['fecha_entrega'])
+                return redirect('inmuebles:garantia_gestion', pk=pk)
+        elif request.POST.get('accion') == 'aprobar_recepcion':
+            try:
+                movimiento_id = int(request.POST.get('movimiento', ''))
+                aprobar_recepcion_historica(contrato=contrato, movimiento_id=movimiento_id, actor=request.user, confirma=request.POST.get('confirma_revision') == 'on')
+            except (ValueError, ValidationError) as error:
+                revision_error = '; '.join(error.messages) if isinstance(error, ValidationError) else 'Movimiento inválido.'
+            else:
+                return redirect('inmuebles:garantia_gestion', pk=pk)
+        elif request.POST.get('accion') == 'movimiento':
+            movimiento_form = MovimientoGarantiaForm(request.POST, request.FILES)
+            if movimiento_form.is_valid():
+                data = movimiento_form.cleaned_data.copy()
+                archivo = data.pop('evidencia')
+                try:
+                    registrar_movimiento(contrato, actor=request.user, evidencia=archivo.read() if archivo else None, **data)
+                except ValidationError as error:
+                    movimiento_form.add_error(None, error)
+                else:
+                    return redirect('inmuebles:garantia_gestion', pk=pk)
+    return render(request, 'inmuebles/garantia_gestion.html', {'contrato': contrato, 'saldo': saldo_garantia(contrato), 'movimientos': contrato.movimientos_garantia.all(), 'movimiento_form': movimiento_form, 'fecha_form': fecha_form, 'revision_error': revision_error})
+
+
+@login_required
+def garantia_evidencia(request, pk):
+    from .models import MovimientoGarantia
+    contratos = Contrato.objects.filter(contract_access_filter(request.user, request.cuenta, action='admin'))
+    movimiento = get_object_or_404(MovimientoGarantia, pk=pk, contrato__in=contratos, evidencia__isnull=False)
+    response = HttpResponse(bytes(movimiento.evidencia), content_type='application/octet-stream')
+    response['Content-Disposition'] = 'attachment; filename="evidencia-garantia.bin"'
+    response['X-Content-Type-Options'] = 'nosniff'
+    response['Cache-Control'] = 'private, no-store'
+    return response

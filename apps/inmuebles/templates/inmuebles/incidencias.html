@@ -1,0 +1,12 @@
+{% extends "core/base.html" %}
+{% block title %}Incidencias y reparaciones{% endblock %}
+{% block content %}
+<div class="container-md">
+<h1>Incidencias y reparaciones — {{ contrato.inmueble.titulo }}</h1>
+<p>El responsable registrado es una propuesta administrativa y no una decisión legal automática.</p>
+<h2>Registrar incidencia</h2>
+{% if not portal %}<p>{% if contrato.inquilino_registrado.user_id %}Se compartirá con {{ contrato.inquilino_registrado }} ({{ contrato.inquilino_registrado.user }}).{% else %}No hay un inquilino vinculado; la incidencia quedará disponible para la administración.{% endif %}</p>{% endif %}
+<form method="post" enctype="multipart/form-data">{% csrf_token %}{% if not portal %}{% include "inmuebles/incidencia_destinatario.html" %}{% endif %}{{ form.as_p }}<button type="submit">Registrar</button></form>
+<h2>Incidencias</h2>
+<ul>{% for incidencia in incidencias %}<li>{% if portal %}<a href="{% url 'inmuebles:portal_incidencia_detail' pk=incidencia.pk %}">{% else %}<a href="{% url 'inmuebles:incidencia_detail' pk=incidencia.pk %}">{% endif %}{{ incidencia.descripcion|truncatechars:100 }}</a> — {{ incidencia.fecha_incidencia }} — {{ incidencia.get_estado_display }}</li>{% empty %}<li>Sin incidencias registradas.</li>{% endfor %}</ul>
+</div>{% endblock %}

@@ -1,10 +1,24 @@
 from django.urls import path
 
-from . import views, views_reportes
+from . import views, views_reportes, views_actas, views_incidencias, views_cierre
 
 app_name = "inmuebles"
 
 urlpatterns = [
+    path("contratos/<int:pk>/cierre/", views_cierre.cierre, name="cierre"),
+    path("mi-portal/contratos/<int:pk>/cierre/", views_cierre.cierre, {"portal": True}, name="portal_cierre"),
+    path("cierre/evidencia/<int:pk>/", views_cierre.evidencia, name="cierre_evidencia"),
+    path("mi-portal/cierre/evidencia/<int:pk>/", views_cierre.evidencia, {"portal": True}, name="portal_cierre_evidencia"),
+    path("contratos/<int:pk>/incidencias/", views_incidencias.incidencias, name="incidencias"),
+    path("mi-portal/contratos/<int:pk>/incidencias/", views_incidencias.incidencias, {"portal": True}, name="portal_incidencias"),
+    path("incidencias/<int:pk>/", views_incidencias.detalle, name="incidencia_detail"),
+    path("mi-portal/incidencias/<int:pk>/", views_incidencias.detalle, {"portal": True}, name="portal_incidencia_detail"),
+    path("incidencias/evidencia/<int:pk>/", views_incidencias.evidencia, name="incidencia_evidencia"),
+    path("mi-portal/incidencias/evidencia/<int:pk>/", views_incidencias.evidencia, {"portal": True}, name="portal_incidencia_evidencia"),
+    path("contratos/<int:pk>/actas/", views_actas.actas, name="actas"),
+    path("mi-portal/contratos/<int:pk>/actas/", views_actas.actas, {"portal": True}, name="portal_actas"),
+    path("actas/evidencia/<int:pk>/", views_actas.evidencia, name="acta_evidencia"),
+    path("mi-portal/actas/evidencia/<int:pk>/", views_actas.evidencia, {"portal": True}, name="portal_acta_evidencia"),
     path("", views.inmueble_list, name="list"),
     path("disponibles/", views.inmuebles_disponibles, name="disponibles"),
     path("nuevo/", views.inmueble_create, name="create"),
@@ -15,11 +29,14 @@ urlpatterns = [
     path("<int:inmueble_pk>/contratos/nuevo/", views.contrato_create, name="contrato_create"),
     path("contratos/", views.contrato_global_list, name="contrato_global_list"),
     path("contratos/<int:pk>/", views.contrato_detail, name="contrato_detail"),
+    path("garantias/evidencia/<int:pk>/", views.garantia_evidencia, name="garantia_evidencia"),
+    path("contratos/<int:pk>/garantia/", views.garantia_gestion, name="garantia_gestion"),
     path("contratos/<int:pk>/editar/", views.contrato_update, name="contrato_update"),
     path("contratos/<int:pk>/renovar/", views.contrato_renovar, name="contrato_renovar"),
     path("contratos/<int:pk>/finalizar/", views.contrato_finalizar, name="contrato_finalizar"),
     path("contratos/<int:pk>/rescindir/", views.contrato_rescindir, name="contrato_rescindir"),
     path("documentos/<int:pk>/descargar/", views.descargar_documento, name="descargar_documento"),
+    path("documentos/<int:pk>/compartir/", views.documento_compartir, name="documento_compartir"),
     path("contratos/<int:contrato_pk>/cuotas/", views.cuota_list, name="cuota_list"),
     path("contratos/<int:contrato_pk>/cuotas/nueva/mensual/", views.cuota_create_mensual, name="cuota_create_mensual"),
     path("contratos/<int:contrato_pk>/cuotas/nueva/personalizada/", views.cuota_create_personalizada, name="cuota_create_personalizada"),
@@ -48,6 +65,7 @@ urlpatterns = [
     path("cargar-datos/", views.cargar_datos_excel, name="cargar_datos_excel"),
     path("reportes/", views_reportes.dashboard, name="dashboard"),
     path("reportes/pdf/", views_reportes.exportar_pdf, name="dashboard_pdf"),
+    path("mi-portal/documentos/<int:pk>/descargar/", views.portal_descargar_documento, name="portal_descargar_documento"),
     path("mi-portal/", views.portal, name="portal"),
     path("mi-portal/contratos/", views.portal_contratos, name="portal_contratos"),
     path("mi-portal/contratos/<int:contrato_pk>/cuotas/", views.portal_cuotas, name="portal_cuotas"),
