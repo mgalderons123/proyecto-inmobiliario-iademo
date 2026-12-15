@@ -8,6 +8,7 @@ urlpatterns = [
     path("<int:pk>/", views_api.InmuebleRetrieveUpdateDestroyView.as_view(), name="api_inmueble_detail"),
     path("contratos/", views_api.ContratoListCreateView.as_view(), name="api_contrato_list_create"),
     path("contratos/<int:pk>/", views_api.ContratoRetrieveUpdateDestroyView.as_view(), name="api_contrato_detail"),
+    path("contratos/<int:pk>/fecha-entrega/", views_api.ContratoFechaEntregaView.as_view(), name="api_contrato_fecha_entrega"),
     path("contratos/<int:pk>/renovar/", views_api.ContratoRenovarView.as_view(), name="api_contrato_renovar"),
     path("contratos/<int:pk>/finalizar/", views_api.ContratoFinalizarView.as_view(), name="api_contrato_finalizar"),
     path("contratos/<int:pk>/rescindir/", views_api.ContratoRescindirView.as_view(), name="api_contrato_rescindir"),

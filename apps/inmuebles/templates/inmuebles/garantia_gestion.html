@@ -1,0 +1,18 @@
+{% extends "core/base.html" %}
+{% block content %}
+<div class="container-md">
+<a href="{% url 'inmuebles:contrato_detail' pk=contrato.pk %}">Volver al contrato</a>
+<h1>Garantía y entrega</h1>
+<p>Saldo registrado: {{ contrato.moneda }} {{ saldo }}</p>
+<p>El importe histórico pactado no acredita recepción. La fecha de devolución requiere revisión; no se ha confirmado una regla de cómputo aplicable.</p>
+{% if revision_error %}<p role="alert">{{ revision_error }}</p>{% endif %}
+<h2>Movimientos</h2>
+<ul>{% for movimiento in movimientos %}<li>{{ movimiento.creado }} — {{ movimiento.get_tipo_display }}{% if movimiento.fecha_recepcion_historica %} histórica (recibida el {{ movimiento.fecha_recepcion_historica }}){% endif %} — {{ movimiento.monto }} — {{ movimiento.referencia }} — {{ movimiento.motivo }} {% if movimiento.pendiente_revision %} — Pendiente de revisión; no incluido en el saldo
+<form method="post">{% csrf_token %}<input type="hidden" name="accion" value="aprobar_recepcion"><input type="hidden" name="movimiento" value="{{ movimiento.pk }}"><label><input type="checkbox" name="confirma_revision" required> Revisé el comprobante y confirmé que esta garantía no fue trasladada ni liquidada.</label><button type="submit">Aprobar recepción histórica</button></form>{% elif movimiento.revisado_en %} — Revisado por {{ movimiento.revisado_por }} el {{ movimiento.revisado_en }}{% endif %} {% if movimiento.evidencia %}<a href="{% url 'inmuebles:garantia_evidencia' pk=movimiento.pk %}">Descargar evidencia</a>{% endif %}</li>{% empty %}<li>Sin movimientos registrados.</li>{% endfor %}</ul>
+{% if contrato.continuidad_desconocida %}<p>La continuidad de este contrato no está documentada. Las recepciones históricas se guardan pendientes de revisión y no aumentan el saldo.</p>{% endif %}
+<h2>Registrar movimiento</h2>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="accion" value="movimiento">{{ movimiento_form.as_p }}<button type="submit">Registrar</button></form>
+<h2>Fecha efectiva de entrega</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="accion" value="fecha_entrega">{{ fecha_form.as_p }}<button type="submit">Guardar fecha</button></form>
+</div>
+{% endblock %}

@@ -77,6 +77,13 @@
             </div>
           </div>
 
+          <div class="form-section">
+            <span class="form-section__label">{% trans "Información contractual" %}</span>
+            {% include "core/_field.html" with field=form.destino %}
+            {% include "core/_field.html" with field=form.canales_comunicacion %}
+            {% include "core/_field.html" with field=form.estado_documental %}
+          </div>
+
           <div class="form__actions">
             <button type="submit" class="btn-primary">
               {% if editando %}{% trans "Guardar cambios" %}{% else %}{% trans "Crear contrato" %}{% endif %}

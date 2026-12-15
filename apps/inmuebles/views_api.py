@@ -1,3 +1,5 @@
+from django.db import transaction
+from django.db.models.deletion import ProtectedError
 from django.utils.decorators import method_decorator
 from django_ratelimit.decorators import ratelimit
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -16,6 +18,7 @@ from apps.inmuebles.services import (
 )
 
 from .models import Contrato, Cuota, DocumentoContrato, Inmueble, Inquilino, Pago, Propietario
+from .permissions import contract_access_filter
 from .upload_validation import validate_private_upload
 from .serializers import (
     AplicarMultaSerializer,
@@ -126,6 +129,12 @@ class InmuebleListCreateView(generics.ListCreateAPIView):
     ratelimit(key="ip", rate="10/m", method="POST", block=True), name="dispatch"
 )
 class InmuebleRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response({'detail': 'No se puede eliminar el inmueble porque tiene historial protegido.'}, status=status.HTTP_409_CONFLICT)
+
     serializer_class = InmuebleSerializer
     permission_classes = (permissions.IsAuthenticated, IsAccountAdmin)
 
@@ -152,18 +161,24 @@ class ContratoListCreateView(generics.ListCreateAPIView):
     permission_classes = (permissions.IsAuthenticated, IsAccountAdmin)
 
     def get_queryset(self):
-        return Contrato.objects.filter(inmueble__cuenta=_account(self.request))
+        return Contrato.objects.filter(contract_access_filter(self.request.user, _account(self.request), action="admin"))
 
 
 @method_decorator(
     ratelimit(key="ip", rate="10/m", method="POST", block=True), name="dispatch"
 )
 class ContratoRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response({'detail': 'No se puede eliminar el contrato porque tiene historial protegido.'}, status=status.HTTP_409_CONFLICT)
+
     serializer_class = ContratoSerializer
     permission_classes = (permissions.IsAuthenticated, IsAccountAdmin)
 
     def get_queryset(self):
-        return Contrato.objects.filter(inmueble__cuenta=_account(self.request))
+        return Contrato.objects.filter(contract_access_filter(self.request.user, _account(self.request), action="admin"))
 
 
 @method_decorator(
@@ -189,6 +204,7 @@ class ContratoRenovarView(APIView):
                 monto=data["monto"],
                 moneda=data.get("moneda") or contrato.moneda,
                 comision=data.get("comision"),
+                garantia_accion=data.get("garantia_accion"), actor=request.user,
             )
         except Exception as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
@@ -237,6 +253,7 @@ class DocumentoContratoCreateView(generics.CreateAPIView):
     serializer_class = DocumentoContratoSerializer
     permission_classes = (permissions.IsAuthenticated, IsAccountAdmin)
 
+    @transaction.atomic
     def perform_create(self, serializer):
         contrato_id = self.request.data.get("contrato")
         contrato = generics.get_object_or_404(
@@ -249,8 +266,18 @@ class DocumentoContratoCreateView(generics.CreateAPIView):
             validate_private_upload(uploaded)
         except DjangoValidationError as exc:
             raise serializers.ValidationError({"archivo": exc.messages}) from exc
+        anterior = serializer.validated_data.get("version_anterior")
+        if anterior:
+            anterior = DocumentoContrato.objects.select_for_update().get(pk=anterior.pk)
+            if anterior.contrato_id != contrato.pk:
+                raise serializers.ValidationError({"version_anterior": "La versión anterior pertenece a otro contrato."})
+            if DocumentoContrato.objects.filter(version_anterior=anterior).exists():
+                raise serializers.ValidationError({"version_anterior": "Ya existe una versión posterior."})
         serializer.save(
             contrato=contrato,
+            version_anterior=anterior,
+            numero_version=anterior.numero_version + 1 if anterior else 1,
+            subido_por=self.request.user,
             archivo=uploaded.read(),
             content_type=uploaded.content_type or "",
             size=uploaded.size,
@@ -368,3 +395,17 @@ class AplicarMultaView(APIView):
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         cuota_serializer = CuotaSerializer(cuota, context={"request": request})
         return Response(cuota_serializer.data)
+
+
+class ContratoFechaEntregaView(APIView):
+    permission_classes = (permissions.IsAuthenticated, IsAccountAdmin)
+
+    def post(self, request, pk):
+        from .services_garantias import registrar_fecha_entrega
+        contrato = generics.get_object_or_404(Contrato.objects.filter(contract_access_filter(request.user, _account(request), action='admin')), pk=pk, tipo=Contrato.Tipo.ALQUILER)
+        class FechaSerializer(serializers.Serializer):
+            fecha_entrega = serializers.DateField(allow_null=True)
+        serializer = FechaSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        contrato = registrar_fecha_entrega(contrato=contrato, actor=request.user, fecha_entrega=serializer.validated_data['fecha_entrega'])
+        return Response(ContratoSerializer(contrato, context={'request': request}).data)

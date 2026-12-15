@@ -1,0 +1,19 @@
+{% extends "core/base.html" %}
+{% block title %}Actas e inventario{% endblock %}
+{% block content %}
+<div class="container-md">
+  <h1>Actas e inventario — {{ contrato.inmueble.titulo }}</h1>
+  <p><a href="?tipo=entrega">Entrega</a> · <a href="?tipo=devolucion">Devolución</a></p>
+  <h2>Acta de {{ tipo }}</h2>
+  <p>La confirmación registra la participación en esta versión; no es una firma certificada ni implica aceptar un desacuerdo.</p>
+  {% if form %}<h3>Preparar nueva versión</h3><form method="post" action="?tipo={{ tipo }}" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="accion" value="version">{{ form.as_p }}<button type="submit">Guardar versión</button></form>{% endif %}
+  {% if vigente %}<h3>Participar en la versión {{ vigente.numero }}</h3><form method="post" action="?tipo={{ tipo }}">{% csrf_token %}<input type="hidden" name="accion" value="participar"><input type="hidden" name="tipo" value="{{ tipo }}">{{ participacion.as_p }}<button type="submit">Registrar participación</button></form>{% endif %}
+  {% for version in versiones %}
+    <section class="card"><div class="card__body"><h3>Versión {{ version.numero }} — {{ version.fecha }}</h3>
+    <p>Preparada por {{ version.autor }} el {{ version.creado }}</p><p>Estado: {{ version.estado_inmueble|linebreaksbr }}</p><p>Observaciones: {{ version.observaciones|linebreaksbr }}</p>
+    <h4>Inventario</h4><ul>{% for bien in version.bienes %}<li>{{ bien.nombre }} — {{ bien.cantidad }} — {{ bien.estado }}</li>{% empty %}<li>Sin bienes registrados.</li>{% endfor %}</ul>
+    {% for evidencia in version.evidencias.all %}{% if portal %}<a href="{% url 'inmuebles:portal_acta_evidencia' pk=evidencia.pk %}">Descargar evidencia {{ forloop.counter }}</a>{% else %}<a href="{% url 'inmuebles:acta_evidencia' pk=evidencia.pk %}">Descargar evidencia {{ forloop.counter }}</a>{% endif %} {% endfor %}
+    <h4>Participaciones</h4><ul>{% for p in version.participaciones.all %}<li>{{ p.actor }} ({{ p.get_rol_display }}) — {{ p.creado }}{% if p.confirma %} — participación confirmada{% endif %}{% if p.desacuerdo %} — desacuerdo{% endif %}: {{ p.observacion }}</li>{% empty %}<li>Sin participaciones.</li>{% endfor %}</ul></div></section>
+  {% empty %}<p>No hay versiones registradas.</p>{% endfor %}
+</div>
+{% endblock %}

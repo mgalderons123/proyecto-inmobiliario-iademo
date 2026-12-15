@@ -4,6 +4,7 @@
 {% block title %}{% trans "Contrato" %} - {{ contrato.inmueble.titulo }} - {{ project_name|default:'Casarent App' }}{% endblock %}
 
 {% block content %}
+{% if contrato.tipo == "alquiler" %}<p><a href="{% url 'inmuebles:cierre' pk=contrato.pk %}">Cierre del arriendo</a></p>{% endif %}
   <div class="container-md">
     <a href="{% url 'inmuebles:contrato_global_list' %}" class="back-link">← {% trans "Volver a contratos" %}</a>
 
@@ -20,6 +21,7 @@
       </div>
     </div>
 
+    {% if contrato.tipo == "alquiler" %}<p><a href="{% url 'inmuebles:garantia_gestion' pk=contrato.pk %}">Gestionar garantía y entrega</a> · <a href="{% url 'inmuebles:actas' pk=contrato.pk %}">Actas e inventario</a> · <a href="{% url 'inmuebles:incidencias' pk=contrato.pk %}">Incidencias y reparaciones</a></p>{% endif %}
     <div class="card">
       <div class="card__body">
         <table style="width:100%; border-collapse:collapse;">
@@ -49,6 +51,16 @@
         </table>
       </div>
     </div>
+
+    <div class="card" style="margin-top:24px;"><div class="card__body">
+      <h2>{% trans "Información contractual" %}</h2>
+      <p>{% trans "Destino" %}: {{ contrato.destino|default:"—" }}</p>
+      <p>{% trans "Canales de comunicación" %}: {{ contrato.canales_comunicacion|default:"—" }}</p>
+      <p>{% trans "Estado documental" %}: {{ contrato.get_estado_documental_display|default:"—" }}</p>
+      {% if datos_faltantes %}<p>{% trans "Información pendiente" %}: {{ datos_faltantes|join:", " }}</p>{% endif %}
+      {% for aviso in avisos %}<p><strong>{{ aviso.estado }}</strong> — {{ aviso.version }}. <a href="{{ aviso.fuente }}">{% trans "Fuente" %}</a></p>{% for razon in aviso.razones %}<p>{{ razon }}</p>{% endfor %}{% endfor %}
+      <p>{% trans "La lectura de un documento no constituye una firma electrónica." %}</p>
+    </div></div>
 
     <div class="card" style="margin-top:24px;">
       <div class="card__header">
@@ -119,9 +131,17 @@
             <tbody>
               {% for doc in contrato.documentos.all %}
                 <tr>
-                  <td>{{ doc.nombre|default:_('Documento') }}</td>
+                  <td>{{ doc.nombre|default:_('Documento') }} (v{{ doc.numero_version }})</td>
                   <td>{{ doc.fecha_subida|date:"d/m/Y H:i" }}</td>
-                  <td><a href="{% url 'inmuebles:descargar_documento' pk=doc.pk %}" style="font-size:0.85rem;">{% trans "Descargar" %}</a></td>
+                  <td><a href="{% url 'inmuebles:descargar_documento' pk=doc.pk %}" style="font-size:0.85rem;">{% trans "Descargar" %}</a>
+                    <form method="post" action="{% url 'inmuebles:documento_compartir' pk=doc.pk %}">
+                      {% csrf_token %}
+                      {% if doc.compartido_inquilino %}
+                        <input type="hidden" name="compartido" value="0"><button type="submit">{% trans "Dejar de compartir" %}</button>
+                      {% else %}
+                        <input type="hidden" name="compartido" value="1"><input type="hidden" name="perfil_esperado" value="{{ contrato.inquilino_registrado_id }}"><input type="hidden" name="usuario_esperado" value="{{ contrato.inquilino_registrado.user_id }}"><input type="hidden" name="generacion_esperada" value="{{ contrato.generacion_identidad }}"><button type="submit">{% trans "Compartir con inquilino" %}</button>
+                      {% endif %}
+                    </form></td>
                 </tr>
               {% endfor %}
             </tbody>
@@ -148,6 +168,8 @@
           <label class="form__label" for="docNombre">{% trans "Nombre del documento" %}</label>
           <input type="text" id="docNombre" class="form__control" placeholder="{% trans 'Ej: Contrato firmado' %}">
         </div>
+          <label for="docVersion">{% trans "Versión anterior (opcional)" %}</label>
+          <select id="docVersion"><option value="">{% trans "Documento nuevo" %}</option>{% for doc in versiones_disponibles %}<option value="{{ doc.pk }}">{{ doc.nombre }} (v{{ doc.numero_version }})</option>{% endfor %}</select>
         <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
           <div class="drop-zone__icon" aria-hidden="true">
             <svg viewBox="0 0 24 28" width="32" height="37" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -244,6 +266,8 @@
       btnAceptar.textContent = '{% trans "Subiendo..." %}';
       const fd = new FormData();
       fd.append('contrato', contratoId);
+      const version = document.getElementById('docVersion').value;
+      if (version) fd.append('version_anterior', version);
       fd.append('archivo', archivoSeleccionado);
       fd.append('nombre', document.getElementById('docNombre').value || archivoSeleccionado.name);
       try {

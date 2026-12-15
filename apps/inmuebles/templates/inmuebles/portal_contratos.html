@@ -7,6 +7,7 @@
   <div class="page-header">
     <h1 class="page-title">{% trans "Mis Contratos" %}</h1>
   </div>
+  <p>{% trans "La lectura de un documento no constituye una firma electrónica." %}</p>
   {% if contratos %}
     <div class="card">
       <table class="table">
@@ -27,7 +28,7 @@
               <td>{{ c.inmueble.titulo }}</td>
               <td>{{ c.get_tipo_display }}</td>
               <td>{{ c.fecha_inicio|date:"d/m/Y" }}</td>
-              <td>{{ c.fecha_fin|date:"d/m/Y"|default:"-" }}</td>
+              <td>{% if c.tipo != "alquiler" %}{{ c.fecha_fin|date:"d/m/Y"|default:"-" }}{% elif c.resumen_visible %}{{ c.resumen_visible.fecha_fin|date:"d/m/Y"|default:"-" }}<br><small>Copia compartida el {{ c.resumen_visible.creado|date:"d/m/Y H:i" }}{% if c.resumen_desactualizado %}; desactualizada, solicite una actualización al administrador{% endif %}.</small>{% else %}Revisión requerida{% endif %}</td>
               <td>{{ c.moneda }} {{ c.monto|floatformat:2 }}</td>
               <td>
                 {% if c.estado == "activo" %}
@@ -37,6 +38,10 @@
                 {% endif %}
               </td>
               <td>
+                {% if c.tipo == "alquiler" %}<a href="{% url 'inmuebles:portal_actas' pk=c.pk %}">Actas e inventario</a> · <a href="{% url 'inmuebles:portal_cierre' pk=c.pk %}">Cierre</a> · <a href="{% url 'inmuebles:portal_incidencias' pk=c.pk %}">Incidencias y reparaciones</a>{% endif %}
+                {% for documento in c.documentos_compartidos %}
+                  <a href="{% url 'inmuebles:portal_descargar_documento' pk=documento.pk %}" class="btn-ghost btn--sm">{{ documento.nombre }} (v{{ documento.numero_version }})</a>
+                {% endfor %}
                 {% if c.estado == "activo" %}
                   <a href="{% url 'inmuebles:portal_cuotas' contrato_pk=c.pk %}" class="btn-ghost btn--sm">{% trans "Cuotas" %}</a>
                 {% endif %}

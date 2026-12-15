@@ -99,6 +99,7 @@ class ContratoForm(forms.ModelForm):
         fields = [
             "tipo", "inquilino_registrado", "frecuencia_pago", "duracion_anos",
             "fecha_inicio", "fecha_fin", "monto", "moneda", "comision", "garantia",
+            "destino", "canales_comunicacion", "estado_documental",
         ]
         widgets = {
             "fecha_inicio": forms.DateInput(attrs={"type": "date"}),
@@ -123,6 +124,10 @@ class ContratoForm(forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        if self.instance.pk:
+            for name in ("destino", "canales_comunicacion", "estado_documental"):
+                if self.add_prefix(name) not in self.data:
+                    cleaned_data[name] = getattr(self.instance, name)
         if (
             cleaned_data.get("tipo") == Contrato.Tipo.ALQUILER
             and not cleaned_data.get("inquilino_registrado")
@@ -135,6 +140,7 @@ class ContratoForm(forms.ModelForm):
 
 
 class RenovarContratoForm(forms.Form):
+    garantia_accion = forms.ChoiceField(choices=[("", "Sin traslado"), ("trasladar", "Trasladar saldo"), ("liquidar", "Ya devolví el saldo: registrar liquidación")], required=False)
     fecha_inicio = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
     fecha_fin = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}), required=False)
     monto = forms.DecimalField(max_digits=12, decimal_places=2, min_value=0.01)
@@ -214,3 +220,77 @@ class MultaEditForm(forms.ModelForm):
     class Meta:
         model = Cuota
         fields = ["monto_multa"]
+
+
+class MovimientoGarantiaForm(forms.Form):
+    tipo = forms.ChoiceField(choices=[('recepcion', 'Recepción'), ('deduccion', 'Deducción'), ('devolucion', 'Devolución')])
+    monto = forms.DecimalField(max_digits=12, decimal_places=2, min_value=0.01)
+    referencia = forms.CharField(max_length=100)
+    recepcion_historica = forms.BooleanField(required=False, label='Registrar recepción histórica', help_text='Para una recepción anterior al cierre que aún no consta en el registro. Requiere fecha y comprobante.')
+    fecha_recepcion_historica = forms.DateField(required=False, label='Fecha real de recepción histórica', widget=forms.DateInput(attrs={'type': 'date'}))
+    motivo = forms.CharField(required=False, widget=forms.Textarea)
+    evidencia = forms.FileField(required=False)
+
+    def clean_evidencia(self):
+        archivo = self.cleaned_data.get('evidencia')
+        if archivo and archivo.size > 10 * 1024 * 1024:
+            raise forms.ValidationError('El archivo no puede superar 10 MB.')
+        return archivo
+
+
+class FechaEntregaForm(forms.Form):
+    fecha_entrega = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
+
+
+class VersionActaForm(forms.Form):
+    tipo = forms.ChoiceField(choices=[('entrega', 'Entrega'), ('devolucion', 'Devolución')], widget=forms.HiddenInput)
+    version_esperada = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
+    perfil_esperado = forms.CharField(required=False, widget=forms.HiddenInput)
+    usuario_esperado = forms.CharField(required=False, widget=forms.HiddenInput)
+    generacion_esperada = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
+    fecha = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
+    estado_inmueble = forms.CharField(label='Estado del inmueble', widget=forms.Textarea)
+    observaciones = forms.CharField(required=False, widget=forms.Textarea)
+    bienes = forms.CharField(required=False, widget=forms.Textarea, help_text='Un bien por línea: nombre | cantidad | estado.')
+    evidencia = forms.FileField(required=False, validators=[validate_private_upload], label='Fotografía o documento privado')
+
+    def clean_bienes(self):
+        bienes = []
+        for linea in self.cleaned_data['bienes'].splitlines():
+            partes = [p.strip() for p in linea.split('|')]
+            if len(partes) != 3 or not partes[0] or not partes[2] or not partes[1].isdigit() or int(partes[1]) < 1:
+                raise forms.ValidationError('Use nombre | cantidad positiva | estado en cada línea.')
+            bienes.append({'nombre': partes[0], 'cantidad': int(partes[1]), 'estado': partes[2]})
+        return bienes
+
+
+class ParticipacionActaForm(forms.Form):
+    version = forms.IntegerField(min_value=1, widget=forms.HiddenInput)
+    observacion = forms.CharField(required=False, widget=forms.Textarea)
+    desacuerdo = forms.BooleanField(required=False, label='Dejo constancia de desacuerdo')
+    confirma = forms.BooleanField(required=False, label='Confirmo mi participación en esta versión')
+
+
+class IncidenciaForm(forms.Form):
+    descripcion = forms.CharField(widget=forms.Textarea)
+    fecha_incidencia = forms.DateField(label='Fecha de la incidencia', widget=forms.DateInput(attrs={'type': 'date'}))
+    responsable_propuesto = forms.CharField(label='Responsable propuesto', max_length=200, required=False)
+    evidencia = forms.FileField(required=False, validators=[validate_private_upload], label='Evidencia privada')
+
+    def __init__(self, *args, portal=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        if portal:
+            del self.fields['responsable_propuesto']
+
+
+class ComentarioIncidenciaForm(forms.Form):
+    detalle = forms.CharField(label='Comentario', required=False, widget=forms.Textarea)
+    evidencia = forms.FileField(required=False, validators=[validate_private_upload], label='Evidencia privada')
+
+
+class EstadoIncidenciaForm(forms.Form):
+    estado = forms.ChoiceField(choices=[('abierta', 'Abierta'), ('en_proceso', 'En proceso'), ('resuelta', 'Resuelta'), ('cerrada', 'Cerrada')])
+
+
+class ResponsableIncidenciaForm(forms.Form):
+    responsable = forms.CharField(label='Responsable propuesto', max_length=200, required=False)

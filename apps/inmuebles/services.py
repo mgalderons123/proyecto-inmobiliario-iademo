@@ -11,6 +11,12 @@ from .models import Contrato, Cuota, Inmueble, Inquilino, Pago, Propietario, Rec
 from django.db.models import Sum
 
 
+def _lock_account(account_id):
+    """Acquire locks in account, property, contract, document order."""
+    from apps.users.models import Cuenta
+    Cuenta.objects.select_for_update().get(pk=account_id)
+
+
 def _lock_row(instance):
     """Reload current values under a row lock, preserving caller references.
 
@@ -291,10 +297,11 @@ def inmuebles_disponibles(cuenta=None):
 
 
 @transaction.atomic
-def crear_contrato(*, inmueble, tipo, creado_por, inquilino=None, inquilino_registrado=None, inquilino_nombre="", inquilino_email="", inquilino_telefono="", frecuencia_pago=Contrato.FrecuenciaPago.MENSUAL, duracion_anos=None, fecha_inicio, fecha_fin=None, monto, moneda=None, comision=None, garantia=None):
+def crear_contrato(*, inmueble, tipo, creado_por, inquilino=None, inquilino_registrado=None, inquilino_nombre="", inquilino_email="", inquilino_telefono="", frecuencia_pago=Contrato.FrecuenciaPago.MENSUAL, duracion_anos=None, fecha_inicio, fecha_fin=None, monto, moneda=None, comision=None, garantia=None, destino="", canales_comunicacion="", estado_documental=""):
     if not inmueble:
         raise ContratoError("inmueble", "El inmueble es obligatorio.")
 
+    _lock_account(inmueble.cuenta_id)
     _lock_row(inmueble)
     no_disponibles = (Inmueble.Estado.ALQUILADO, Inmueble.Estado.VENDIDO)
     if tipo in (Contrato.Tipo.VENTA, Contrato.Tipo.AUTORIZACION_VENTA) and inmueble.estado in no_disponibles:
@@ -367,6 +374,7 @@ def crear_contrato(*, inmueble, tipo, creado_por, inquilino=None, inquilino_regi
         moneda=moneda or inmueble.moneda,
         comision=comision,
         garantia=garantia,
+        destino=destino, canales_comunicacion=canales_comunicacion, estado_documental=estado_documental,
         creado_por=creado_por,
     )
 
@@ -387,10 +395,10 @@ def crear_contrato(*, inmueble, tipo, creado_por, inquilino=None, inquilino_regi
 
 
 @transaction.atomic
-def actualizar_contrato(contrato, *, tipo=None, inquilino=None, inquilino_registrado=None,
+def actualizar_contrato(contrato, *, actor=None, tipo=None, inquilino=None, inquilino_registrado=None,
                         inquilino_nombre=None, inquilino_email=None, inquilino_telefono=None,
                         frecuencia_pago=None, duracion_anos=None,
-                        fecha_inicio=None, fecha_fin=None, monto=None, moneda=None, comision=None, garantia=None):
+                        fecha_inicio=None, fecha_fin=None, monto=None, moneda=None, comision=None, garantia=None, destino=None, canales_comunicacion=None, estado_documental=None):
     if tipo is not None:
         contrato.tipo = tipo
     if inquilino is not None:
@@ -432,12 +440,17 @@ def actualizar_contrato(contrato, *, tipo=None, inquilino=None, inquilino_regist
         contrato.comision = comision
     if garantia is not None:
         contrato.garantia = garantia
+    for nombre, valor in (("destino", destino), ("canales_comunicacion", canales_comunicacion), ("estado_documental", estado_documental)):
+        if valor is not None:
+            setattr(contrato, nombre, valor)
+    contrato._audit_actor = actor
     contrato.save()
     return contrato
 
 
 @transaction.atomic
-def renovar_contrato(contrato_actual, *, fecha_inicio, fecha_fin, monto, moneda=None, comision=None):
+def renovar_contrato(contrato_actual, *, fecha_inicio, fecha_fin, monto, moneda=None, comision=None, garantia_accion=None, actor=None):
+    _lock_account(contrato_actual.inmueble.cuenta_id)
     _lock_row(contrato_actual.inmueble)
     _lock_row(contrato_actual)
     if contrato_actual.estado != Contrato.Estado.ACTIVO:
@@ -447,6 +460,17 @@ def renovar_contrato(contrato_actual, *, fecha_inicio, fecha_fin, monto, moneda=
     if fecha_fin and fecha_fin < fecha_inicio:
         raise ContratoError("fecha_fin", "La fecha de fin no puede ser anterior a la fecha de inicio.")
 
+    from .services_garantias import saldo_garantia
+    saldo = saldo_garantia(contrato_actual)
+    if saldo < 0:
+        raise ContratoError("garantia_accion", "El saldo es negativo; revise los movimientos.")
+    if saldo > Decimal("9999999999.99"):
+        raise ContratoError("garantia_accion", "El saldo excede el máximo permitido; revise los movimientos.")
+    if saldo and (garantia_accion not in ("trasladar", "liquidar") or actor is None):
+        raise ContratoError("garantia_accion", "Traslade el saldo o liquide la garantía antes de renovar.")
+    if saldo and garantia_accion == "trasladar" and moneda and moneda != contrato_actual.moneda:
+        raise ContratoError("moneda", "El traslado requiere la misma moneda.")
+
     nuevo = Contrato.objects.create(
         inmueble=contrato_actual.inmueble,
         tipo=contrato_actual.tipo,
@@ -455,6 +479,8 @@ def renovar_contrato(contrato_actual, *, fecha_inicio, fecha_fin, monto, moneda=
         inquilino_nombre=contrato_actual.inquilino_nombre,
         inquilino_email=contrato_actual.inquilino_email,
         inquilino_telefono=contrato_actual.inquilino_telefono,
+        frecuencia_pago=contrato_actual.frecuencia_pago,
+        destino=contrato_actual.destino, canales_comunicacion=contrato_actual.canales_comunicacion,
         fecha_inicio=fecha_inicio,
         fecha_fin=fecha_fin,
         monto=monto,
@@ -463,9 +489,20 @@ def renovar_contrato(contrato_actual, *, fecha_inicio, fecha_fin, monto, moneda=
         creado_por=contrato_actual.creado_por,
     )
 
+    if saldo and garantia_accion == "liquidar":
+        from .models import MovimientoGarantia
+        MovimientoGarantia.objects.create(contrato=contrato_actual, tipo="devolucion", monto=saldo, actor=actor, referencia=None, contrato_renovado=nuevo, motivo="Devolución registrada al renovar")
+    elif saldo:
+        from .models import MovimientoGarantia
+        salida = MovimientoGarantia.objects.create(contrato=contrato_actual, tipo="traslado_salida", monto=saldo, actor=actor, referencia=None, contrato_renovado=nuevo)
+        MovimientoGarantia.objects.create(contrato=nuevo, tipo="traslado_entrada", monto=saldo, actor=actor, referencia=None, traslado=salida)
+
     contrato_actual.estado = Contrato.Estado.FINALIZADO
     contrato_actual.fecha_finalizacion = date.today()
-    contrato_actual.save(update_fields=["estado", "fecha_finalizacion"])
+    contrato_actual.renovado_por = nuevo
+    contrato_actual._actualizar_continuidad = True
+    contrato_actual.save(update_fields=["estado", "fecha_finalizacion", "renovado_por"])
+    del contrato_actual._actualizar_continuidad
     return nuevo
 
 
@@ -482,6 +519,7 @@ def _actualizar_estado_inmueble_tras_fin(contrato):
 
 @transaction.atomic
 def rescindir_contrato(contrato):
+    _lock_account(contrato.inmueble.cuenta_id)
     _lock_row(contrato.inmueble)
     _lock_row(contrato)
     if contrato.estado != Contrato.Estado.ACTIVO:
@@ -496,6 +534,7 @@ def rescindir_contrato(contrato):
 
 @transaction.atomic
 def finalizar_contrato(contrato):
+    _lock_account(contrato.inmueble.cuenta_id)
     _lock_row(contrato.inmueble)
     _lock_row(contrato)
     if contrato.estado != Contrato.Estado.ACTIVO:
